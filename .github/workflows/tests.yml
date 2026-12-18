@@ -1,0 +1,64 @@
+name: Pixelzwerg tests
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  wordpress:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - php: '8.1'
+            wordpress: '6.5'
+          - php: '8.3'
+            wordpress: latest
+    services:
+      db:
+        image: mariadb:11.4
+        env:
+          MARIADB_RANDOM_ROOT_PASSWORD: 'yes'
+          MARIADB_DATABASE: wordpress
+          MARIADB_USER: wordpress
+          MARIADB_PASSWORD: localtest
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="healthcheck.sh --connect --innodb_initialized"
+          --health-interval=5s --health-timeout=5s --health-retries=15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ matrix.php }}
+          extensions: gd, mysqli, exif
+          ini-values: memory_limit=512M
+          tools: wp-cli
+          coverage: none
+      - name: Check syntax
+        run: |
+          for file in *.php tests/*.php; do php -l "$file"; done
+          node --check admin.js
+      - name: Build release ZIP
+        run: python3 tools/build_release.py
+      - name: Install WordPress and test the plugin
+        env:
+          WP_VERSION: ${{ matrix.wordpress }}
+          PIXELZWERG_TEST_SITE: '1'
+        run: |
+          cd "$RUNNER_TEMP"
+          wp core download --version="$WP_VERSION"
+          wp config create --dbname=wordpress --dbhost=127.0.0.1 --dbuser=wordpress --dbpass=localtest
+          wp core install --url=http://pixelzwerg.test --title=Pixelzwerg --admin_user=demo --admin_email=demo@example.org --admin_password="$(openssl rand -hex 24)" --skip-email
+          wp plugin install "$GITHUB_WORKSPACE"/dist/pixelzwerg-*.zip --activate
+          wp eval-file "$GITHUB_WORKSPACE/tests/integration.php"
+      - name: Save tested plugin package
+        if: matrix.wordpress == 'latest'
+        uses: actions/upload-artifact@v4
+        with:
+          name: pixelzwerg-plugin
+          path: dist/pixelzwerg-*.zip
+          if-no-files-found: error
